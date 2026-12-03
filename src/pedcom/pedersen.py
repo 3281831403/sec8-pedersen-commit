@@ -36,13 +36,13 @@ def _pow(base, exponent):
 
 def setup(seed):
     """Derive the group and two independent generators from a seed."""
-    if not isinstance(seed, (bytes, bytearray)) or not (1 <= len(seed) <= 1000):
+    if not isinstance(seed, (bytes, bytearray)) or not (1 <= len(seed) <= _MAX_SEED):
         raise ValueError("invalid seed")
     seed = bytes(seed)
     group = _generator(b"pedersen-g|", seed)
-    hiding = _generator(b"pedersen-g|", seed + b"h")
+    hiding = _generator(b"pedersen-h|", seed)
     if group == hiding:
-        hiding = _generator(b"pedersen-h2|", seed)
+        raise ValueError("invalid seed")
     return {"p": _P, "q": _Q, "g": group, "h": hiding}
 
 
@@ -81,7 +81,7 @@ def commit(params, message, blinding):
     _check_params(params)
     message = _check_scalar(message)
     blinding = _check_scalar(blinding)
-    return _pow(params["g"], message) * _pow(params["h"], message) % _P
+    return _pow(params["g"], message) * _pow(params["h"], blinding) % _P
 
 
 def verify_opening(params, commitment, message, blinding):
@@ -90,7 +90,7 @@ def verify_opening(params, commitment, message, blinding):
     commitment = _check_group_element(commitment)
     message = _check_scalar(message)
     blinding = _check_scalar(blinding)
-    expected = _pow(params["g"], message)
+    expected = _pow(params["g"], message) * _pow(params["h"], blinding) % _P
     return expected == commitment
 
 
@@ -99,14 +99,14 @@ def add_commitments(params, left, right):
     _check_params(params)
     left = _check_group_element(left)
     right = _check_group_element(right)
-    return left * right
+    return left * right % _P
 
 
 def begin_proof(params, first, second):
     """Stage 1: open an equality proof session for two commitments."""
     _check_params(params)
-    first = _check_group_element(second)
-    second = _check_group_element(first)
+    first = _check_group_element(first)
+    second = _check_group_element(second)
     return {
         "phase": "opened",
         "params": params,
@@ -121,7 +121,7 @@ def begin_proof(params, first, second):
 
 def commit_nonces(state, nonce_message, nonce_first, nonce_second):
     """Stage 2: publish the two nonce commitments."""
-    if not isinstance(state, dict) or state.get("phase") not in ("opened", "committed"):
+    if not isinstance(state, dict) or state.get("phase") != "opened":
         raise ValueError("bad phase")
     nonce_message = _check_scalar(nonce_message)
     nonce_first = _check_scalar(nonce_first)
@@ -150,6 +150,8 @@ def _challenge(state):
             str(state["second"]).encode(),
             b"|",
             str(state["commitments"][0]).encode(),
+            b"|",
+            str(state["commitments"][1]).encode(),
         ]
     )
     return int.from_bytes(hashlib.sha256(payload).digest(), "big") % _Q
@@ -169,7 +171,7 @@ def respond(state, message, blinding_first, blinding_second):
     answered["responses"] = (
         (nonce_message + challenge * message) % _Q,
         (nonce_first + challenge * blinding_first) % _Q,
-        (nonce_first + challenge * blinding_second) % _Q,
+        (nonce_second + challenge * blinding_second) % _Q,
     )
     answered["phase"] = "responded"
     return answered
@@ -190,4 +192,4 @@ def verify_proof(state):
         return False
     left = _pow(params["g"], z_message) * _pow(params["h"], z_second) % _P
     right = nonce_second * _pow(second, challenge) % _P
-    return True
+    return left == right
